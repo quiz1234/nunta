@@ -238,7 +238,7 @@ body.ingame #brand{display:none}
 </div>
 <div id="emo" hidden></div>
 <button id="sx" class="o s" hidden onclick="soloExit()">✕ Exit test</button>
-<div id="ver" translate="no">v1.7 · wedding</div>
+<div id="ver" translate="no">v1.8 · wedding</div>
 <main>
 <section id="menu" class="mid"></section>
 
@@ -254,7 +254,7 @@ body.ingame #brand{display:none}
     <div id="st2" hidden>
       <div id="who"></div>
       <input id="code" class="bigi" placeholder="Game code" inputmode="numeric" autocomplete="off" enterkeyhint="go" onkeydown="if(event.key=='Enter')join()">
-      <p id="jmsg" class="msg" role="alert"></p>
+      <p id="jmsg" class="msg" role="alert"></p><p id="jdet" translate="no" style="opacity:.55;font-size:.75rem;margin:0"></p>
       <button class="g bigb" onclick="join()">Join</button>
       <p><button class="o s" onclick="jst(1)">← Back</button></p>
     </div>
@@ -829,24 +829,34 @@ function rsmUi(){
   if(s)e.innerHTML=`<h3>${esc(s.title)} · ${s.code}</h3><p>The game you were hosting on this device was interrupted (${s.pl.length} players, question ${s.i+1}).</p><div class="row" style="justify-content:center"><button class="g" onclick="resumeHost()">▶ Resume game</button><button class="o s" onclick="if(confirm('Discard the interrupted game?'))snapDel()">Discard</button></div>`;
 }
 function resumeHost(){const s=snapGet();if(s)hostGame(s.gid,s)}
-function mk(n,fixed){
-  const code=fixed||""+(100000+Math.floor(Math.random()*900000));
-  H.code=code;peer=new Peer("kqz-"+code,PCFG);
-  peer.on("open",()=>{if(H.opened){hb("");return}H.opened=1;H.rs?paused():lobby()});
+function mk(n,fixed,keep){
+  if(!TURNOK)return TURNP.finally(()=>H&&mk(n,fixed,keep));
+  const code=fixed||keep||""+(100000+Math.floor(Math.random()*900000));
+  H.code=code;peer=new Peer("kqz-"+code,pcfg(0));if(!H.mq||H.rcode!=code){H.rcode=code;relayHost(code)}
+  const start=()=>{if(H.opened){hb("");return}H.opened=1;H.rs?paused():lobby()};
+  peer.on("open",start);
   const back=d=>setTimeout(()=>{try{peer&&!peer.destroyed&&peer.disconnected&&peer.reconnect()}catch(e){}},d);
   peer.on("disconnected",()=>{if(H.opened){hb("Connection lost. Reconnecting…");back(2000)}});
   peer.on("error",e=>{
     if(e.type=="unavailable-id"&&fixed&&n<12&&!H.opened){peer.destroy();hb("Getting the game code back…");setTimeout(()=>mk(n+1,fixed),2500);return}
     if(e.type=="unavailable-id"&&n<5&&!H.opened){peer.destroy();mk(n+1);return}
-    if(!H.opened&&n<4&&/^(network|server-error|socket-error|socket-closed)$/.test(e.type)){peer.destroy();setTimeout(()=>mk(n+1,fixed),1500);return}
+    if(!H.opened&&n<4&&/^(network|server-error|socket-error|socket-closed)$/.test(e.type)){peer.destroy();setTimeout(()=>mk(n+1,fixed,code),1500);return}
     if(H.opened&&e.type!="unavailable-id"){hb("Connection lost. Reconnecting…");back(3000);return}
+    /* the direct-link server can't be reached: carry on with backup links only if a backup server is up */
+    if(!H.opened){let w=0;const t=setInterval(()=>{if(!H||H.opened)return clearInterval(t);
+      if(H.mq&&H.mq.some(q=>q.up)){clearInterval(t);start();hb("Direct links unavailable – players join through the backup connection");setTimeout(()=>hb(""),15000);back(5000)}
+      else if(++w>12){clearInterval(t);alert(hostErr(e.type));endHost()}},500);return}
     alert(hostErr(e.type));endHost();
   });
-  peer.on("connection",c=>{
-    c.on("data",m=>onMsg(c,m));
-    c.on("close",()=>{const p=players[c.peer];if(p&&p.c!=c)return;if(p)p.lost=Date.now();if(p&&H.st=="lobby")delete players[c.peer];lobbyUpd();allIn()});
-  });
-  clearInterval(H.hbi);H.hbi=setInterval(()=>{if(!H||!H.live)return clearInterval(H.hbi);lobbyUpd();allIn()},4000);
+  peer.on("connection",onConn);
+  clearInterval(H.hbi);H.hbi=setInterval(()=>{if(!H||!H.live)return clearInterval(H.hbi);
+    const t=Date.now();Object.values(H.rc||{}).forEach(c=>{if(c.open&&t-c.last>30000)c.close()});
+    lobbyUpd();allIn()},4000);
+}
+/* every player connection, direct or backup, comes through here */
+function onConn(c){
+  c.on("data",m=>onMsg(c,m));
+  c.on("close",()=>{const p=players[c.peer];if(p&&p.c!=c)return;if(p)p.lost=Date.now();if(p&&H.st=="lobby")delete players[c.peer];lobbyUpd();allIn()});
 }
 /* reveal early once everyone still connected has answered; a phone that dropped in the last 10 s is given the chance to come back first */
 function allIn(){if(H&&H.st=="q"){cnt();const t=Date.now(),l=live(),w=Object.values(players).filter(p=>!l.includes(p)&&p.lost&&t-p.lost<10000);l.length&&l.every(x=>x.ans!=null)&&!w.some(x=>x.ans==null)&&reveal()}}
@@ -880,13 +890,13 @@ function lobbyUpd(){
 }
 function lobbyDraw(){
   const l=$("#pl");if(!l||!H||H.st!="lobby")return;
-  const a=Object.values(players).filter(p=>p.c.open),sig=(H.clean?"c":"")+a.map(p=>p.id+p.e).join();
+  const a=Object.values(players).filter(p=>p.c.open),nb=a.filter(p=>p.c.relay).length,sig=(H.clean?"c":"")+a.map(p=>p.id+p.e+(p.c.relay?"r":"")).join();
   if(sig==H.lsig)return;H.lsig=sig;
   $("#pn").textContent=a.length?a.length+" players":"";
   const kb="onkeydown=\"if(event.key=='Enter'||event.key==' ')this.click()\"";
   l.innerHTML=!a.length?"<p>Waiting for players…</p>":H.clean
     ?`<div class="pg">${a.map(p=>`<div class="pt" role="button" tabindex="0" title="Zoom or kick" onclick="zoomP(${p.id})" ${kb}>${av(p.e,a.length>80?44:a.length>30?60:88)}<span>${esc(p.name)}</span></div>`).join("")}</div>`
-    :a.map(p=>`<span class="chip" role="button" tabindex="0" title="Zoom or kick" onclick="zoomP(${p.id})" ${kb}>${av(p.e,30)} ${esc(p.name)}</span>`).join("")+"<p><small>Tap a player to zoom in or kick them</small></p>";
+    :a.map(p=>`<span class="chip" role="button" tabindex="0" title="Zoom or kick" onclick="zoomP(${p.id})" ${kb}>${av(p.e,30)} ${esc(p.name)}</span>`).join("")+"<p><small>Tap a player to zoom in or kick them</small></p>"+(nb?`<p><small>${nb} via backup connection</small></p>`:"");
   $("#go").disabled=!a.length;
 }
 function togSet(){
@@ -903,7 +913,7 @@ function zmBack(r){zmClose();r&&roster()}
 function zoomP(n,r){
   const p=byId(n);zmClose();if(!p)return;
   const d=document.createElement("div");d.id="zm";d.onclick=e=>{if(e.target==d)zmBack(r)};
-  d.innerHTML=`<div class="zc">${av(p.e,512)}<h2>${esc(p.name)}</h2>${H.st=="lobby"?"":`<p>${p.score} points${p.c.open?"":' <span class="badge">disconnected</span>'}</p>`}<div class="row" style="justify-content:center"><button class="o" onclick="zmBack(${r?1:0})">Close</button><button class="r" onclick="kick(${p.id},${r?1:0})">🚫 Kick player</button></div></div>`;
+  d.innerHTML=`<div class="zc">${av(p.e,512)}<h2>${esc(p.name)}</h2>${H.st=="lobby"?"":`<p>${p.score} points${p.c.open?"":' <span class="badge">disconnected</span>'}</p>`}${p.c.relay&&p.c.open?'<p><small>📡 backup connection</small></p>':""}<div class="row" style="justify-content:center"><button class="o" onclick="zmBack(${r?1:0})">Close</button><button class="r" onclick="kick(${p.id},${r?1:0})">🚫 Kick player</button></div></div>`;
   document.body.appendChild(d);
 }
 function roster(){
@@ -1097,7 +1107,7 @@ function fin(){
   LS.removeItem(SNK);
   $("#host").innerHTML=`<h1>Final results</h1>${podium(top)}${board(8,3)}<p><button class="g" onclick="endHost()">Done</button></p>`;
 }
-function endHost(){if(H){H.live=0;clearInterval(H.hbi);clearInterval(H.pu);clearTimeout(H.at)}LS.removeItem(SNK);clearInterval(tk);peer&&peer.destroy();peer=0;home()}
+function endHost(){relayStop();if(H){H.live=0;clearInterval(H.hbi);clearInterval(H.pu);clearTimeout(H.at)}LS.removeItem(SNK);clearInterval(tk);peer&&peer.destroy();peer=0;home()}
 
 /* ---------- solo test run: play a quiz alone on this device, nothing is hosted ---------- */
 /* Reuses the real player screens (pmsg) and the host's scoring (grade), so a test run behaves like a one-player game with the default settings. */
@@ -1167,48 +1177,66 @@ const TOK=(()=>{let t=LS.getItem("qz_tok");if(!t||t.length<8){t=Math.random().to
 let pend=0,curQ=-1;
 function join(){
   const code=$("#code").value.replace(/\D/g,""),name=$("#nick").value.trim();
-  $("#code").value=code;
+  $("#code").value=code;jd("");
   if(!name){jst(1);$("#nmsg").textContent="Enter a name.";return}
   if(!code)return jm("Enter the game code from the big screen.",1);
   if(code.length!=6)return jm("The code has 6 digits. Check the big screen.",1);
   if(typeof Peer=="undefined")return jm("The game could not load. Check your internet and reload the page.",1);
   if(navigator.onLine===false)return jm("You’re offline. Check your wifi or mobile data.",1);
   if(JC&&JC.code==code&&!JC.err&&!JC.ok)return;
+  if(!TURNOK){jm("Connecting…");TURNP.finally(join);return}
   jm("Connecting…");over=0;emoOn=0;CM="";pend=0;curQ=-1;LS.setItem("qz_av",em);wake();
-  JC={code,name,n:0,ok:0,rt:0,err:0,pu:0,last:0};
-  JC.at=0;dial();
+  /* try a direct link first, then the backup link, then a direct link forced through a relay, then backup again.
+     A phone that needed the backup link recently starts with it. */
+  const bk=Date.now()-(+LS.getItem("qz_bk")||0)<12*3600e3;
+  JC={code,name,n:0,ok:0,rt:0,err:0,pu:0,last:0,log:[],at:0,steps:bk?["bk","p2p","bk","turn"]:["p2p","bk","turn","bk"]};
+  step();
 }
-/* connect to the host; on failure retry with a fresh peer (3 tries, the last one relay-only) before showing an error */
-function dial(){
-  const J=JC;if(!J)return;
+function jd(t){const e=$("#jdet");if(e)e.textContent=t}
+function step(){
+  const J=JC;if(!J||J.ok||J.err)return;
+  const s=J.steps[J.at],cur=J.cur={};
+  clearTimeout(J.tm);J.tm=setTimeout(()=>jfail(J,"timeout",cur),s=="turn"?16000:s=="bk"?9000:7000);
+  if(s=="bk")return rdial(J,0,cur);
+  const o=pc;pc=0;try{o&&o.close&&o.close()}catch(e){}
   try{peer&&peer.destroy()}catch(e){}
-  pc=0;
-  const p=peer=new Peer(pcfg(J.at>=2));
+  const p=peer=new Peer(pcfg(s=="turn"));
   p.on("error",e=>{
     if(JC!=J||peer!=p)return;
     if(J.ok){J.rt=0;if(!over)relink();return}
-    /* "no game with that code" can also mean the host's connection is blinking: ask again a few times first */
-    if(e.type=="peer-unavailable"){if(++J.pu<4){jm("Looking for the game…");setTimeout(()=>{if(JC==J&&!J.ok&&!J.err)dial()},2500);return}J.err=1;jm(perr(e.type),1);return}
-    jfail(J,e.type);
+    if(e.type=="peer-unavailable")J.pu++;
+    jfail(J,e.type,cur);
   });
-  p.on("open",()=>{if(JC==J&&peer==p)link(0)});
+  p.on("open",()=>{if(JC==J&&peer==p&&J.cur==cur)link(0,cur)});
 }
-function jfail(J,type){
-  if(JC!=J||J.ok||J.err||$("#join").hidden)return;
-  if(J.at<2){J.at++;jm("Still connecting… trying again");setTimeout(()=>{if(JC==J&&!J.ok&&!J.err)dial()},500*J.at+Math.random()*1000);return}
-  J.err=1;jm(type&&type!="timeout"?perr(type):"Can’t reach the game. Check your internet and try again.",1);
+function jfail(J,type,cur){
+  if(JC!=J||J.ok||J.err||J.cur!=cur||$("#join").hidden)return;
+  J.cur=0;clearTimeout(J.tm);J.log.push(({p2p:"direct",bk:"backup",turn:"relay"})[J.steps[J.at]]+": "+(type||"?"));
+  if(++J.at<J.steps.length){jm("Still connecting… trying another way");setTimeout(()=>{if(JC==J&&!J.ok&&!J.err)step()},300);return}
+  J.err=1;const o=pc;pc=0;try{o&&o.close&&o.close()}catch(e){}try{peer&&peer.destroy()}catch(e){}peer=0;
+  jm(J.pu&&J.log.every(x=>/timeout|unavailable|backup/.test(x))?perr("peer-unavailable"):type&&!/timeout|webrtc|backup/.test(type)?perr(type):"Can’t reach the game. Check your internet and try again.",1);
+  jd(J.log.join(" · "));
 }
-function link(rj){
-  if(!JC||!peer)return;
-  const c=pc=peer.connect("kqz-"+JC.code,{reliable:true});
-  c.on("open",()=>{if(c==pc)c.send({t:"join",name:JC.name,e:em,rj:rj?1:0,tk:TOK})});
-  c.on("data",m=>{if(c==pc){if(JC)JC.last=Date.now();pmsg(m)}});
-  c.on("close",()=>{if(c!=pc)return;music(0);if(!over&&JC&&JC.ok)relink();else if(!rj&&JC&&!JC.ok)jfail(JC,"webrtc")});
-  c.on("error",()=>{if(c==pc&&JC&&!JC.ok&&!JC.err)jfail(JC,"webrtc")});
-  setTimeout(()=>{if(c==pc&&!c.open&&!rj&&JC&&!JC.ok&&!JC.err)jfail(JC,"timeout")},[10000,10000,20000][JC.at||0]);
+/* wire up a connection (direct or backup) to the player screens */
+function attach(c,rj,cur){
+  pc=c;
+  const hi=()=>c.send({t:"join",name:JC.name,e:em,rj:rj?1:0,tk:TOK});
+  /* backup messages can be missed if the host is still starting up: repeat the hello until the host answers */
+  c.on("open",()=>{if(c!=pc)return;hi();if(c.relay){const t=setInterval(()=>{if(c!=pc||!c.open||c.got||!JC)return clearInterval(t);hi()},2500)}});
+  c.on("data",m=>{if(c!=pc||!JC)return;JC.last=Date.now();
+    if(m&&m.t=="in"){c.got=1;clearTimeout(JC.tm);JC.mode=c.relay?"bk":"p2p";c.relay?LS.setItem("qz_bk",Date.now()):LS.removeItem("qz_bk")}
+    pmsg(m)});
+  c.on("close",()=>{if(c!=pc)return;music(0);if(!over&&JC&&JC.ok){JC.rt=0;relink()}else if(!rj&&JC&&!JC.ok)jfail(JC,c.relay?"backup":"webrtc",cur)});
+  c.on("error",()=>{if(c!=pc||!JC)return;if(!JC.ok&&!rj)jfail(JC,c.relay?"backup":"webrtc",cur);else if(rj&&JC.cur==cur&&JC.rt){JC.rt=0;relink()}});
+}
+function link(rj,cur){if(JC&&peer)attach(peer.connect("kqz-"+JC.code,{reliable:true}),rj,cur)}
+function rdial(J,rj,cur){
+  const o=pc;pc=0;try{o&&o.close&&o.close()}catch(e){}
+  try{peer&&peer.destroy()}catch(e){}peer=0;
+  attach(relayConn(J.code),rj,cur);
 }
 /* connection lost: keep trying with the same phone token for ~5 minutes; the host puts the player back in the game.
-   Random delays so 150 phones don't all hit the host in the same second after a wifi blip */
+   Alternates between the way that worked last and the other one. Random delays so 150 phones don't all hit the host at once */
 function relink(){
   if(over||!JC||JC.rt)return;
   JC.rt=1;
@@ -1217,11 +1245,14 @@ function relink(){
   const J=JC;
   setTimeout(()=>{
     if(over||JC!=J)return;
-    pc=0;try{peer&&peer.destroy()}catch(e){}
-    const p=peer=new Peer(pcfg(J.n%3==0));
-    p.on("open",()=>{if(peer==p&&JC==J)link(1)});
-    p.on("error",()=>{if(peer==p&&JC==J){J.rt=0;if(!over)relink()}});
-    setTimeout(()=>{if(peer==p&&JC==J&&J.rt&&!over){J.rt=0;relink()}},12000);
+    const cur=J.cur={},md=J.n%2?J.mode||"p2p":J.mode=="bk"?"p2p":"bk";
+    setTimeout(()=>{if(JC==J&&J.cur==cur&&J.rt&&!over){J.rt=0;relink()}},12000);
+    if(md=="bk")return rdial(J,1,cur);
+    const o=pc;pc=0;try{o&&o.close&&o.close()}catch(e){}
+    try{peer&&peer.destroy()}catch(e){}
+    const p=peer=new Peer(pcfg(J.n%4==0));
+    p.on("open",()=>{if(peer==p&&JC==J&&J.cur==cur)link(1,cur)});
+    p.on("error",()=>{if(peer==p&&JC==J&&J.cur==cur){J.rt=0;if(!over)relink()}});
   },J.fast?(J.fast=0,50):800+Math.min(J.n,6)*500+Math.random()*2000);
 }
 /* the phone pings the host every 4 s; if nothing comes back for 13 s the link is dead (screen was locked, wifi changed) and we reconnect */
@@ -1295,7 +1326,7 @@ function step2(){
   $("#who").innerHTML=av(em,100)+"<h2>"+esc(n)+"</h2>";
   jst(2);setTimeout(()=>$("#code").focus(),50);
 }
-function leave(){over=1;JC=0;clearInterval(tk);peer&&peer.destroy();peer=0;menu()}
+function leave(){over=1;JC&&clearTimeout(JC.tm);JC=0;clearInterval(tk);const o=pc;pc=0;try{o&&o.close&&o.close()}catch(e){}try{peer&&peer.destroy()}catch(e){}peer=0;menu()}
 
 /* ---------- reactions, copy link ---------- */
 const REA=["👍","👎","👏","❤️","😂","😮"];
@@ -1583,6 +1614,10 @@ Copy the link anyway?|Copiezi linkul oricum?
 Test finished|Test încheiat
 Play again|Joacă din nou
 Back to quizzes|Înapoi la quizuri
+Still connecting… trying another way|Încă se conectează… încercăm altă cale
+Direct links unavailable – players join through the backup connection|Conexiunile directe nu merg – jucătorii intră prin conexiunea de rezervă
+Tap a player to zoom in or kick them|Atinge un jucător pentru a-l mări sau elimina
+📡 backup connection|📡 conexiune de rezervă
 Let latecomers join after the game has started|Permite celor care întârzie să intre după începerea jocului
 Looking for the game…|Se caută jocul…
 You were removed from this game.|Ai fost eliminat din acest joc.
@@ -1620,6 +1655,7 @@ const RU=[
 [/^(\d+) \/ (\d+) players reconnected$/,m=>`${m[1]} / ${m[2]} jucători reconectați`],
 [/^Restart question (\d+)$/,m=>"Reia întrebarea "+m[1]],
 [/^The game you were hosting on this device was interrupted \((\d+) players, question (\d+)\)\.$/,m=>`Jocul pe care îl găzduiai pe acest dispozitiv a fost întrerupt (${m[1]} jucători, întrebarea ${m[2]}).`],
+[/^(\d+) via backup connection$/,m=>m[1]+" prin conexiunea de rezervă"],
 [/^Kick (.*) from the game\?$/,m=>`Elimini ${m[1]} din joc?`],
 [/^Question (\d+) is incomplete\. Add the question text and (.*)$/,m=>`Întrebarea ${m[1]} este incompletă. Adaugă textul întrebării și ${tr(m[2])}`]];
 const tr=k=>Object.hasOwn(RO,k)?RO[k]:(RU.map(([r,f])=>{const m=k.match(r);return m&&f(m)}).find(Boolean)||k),
@@ -1653,17 +1689,114 @@ function setLang(l){lang=l;LS.setItem("qz_lang",l);document.documentElement.lang
 const _al=alert,_cf=confirm,_pr=prompt,tl=s=>lang=="ro"?tr(s):s;
 alert=s=>_al(tl(s));confirm=s=>_cf(tl(s));prompt=(s,d)=>_pr(tl(s),d);
 
-/* Networking. Passing `config` to PeerJS REPLACES its built-in STUN/TURN list, so PeerJS's own TURN servers must be listed here.
-   Add your own TURN server(s) to EXTRA_TURN for the best reliability, e.g. {urls:"turn:your.server:3478",username:"u",credential:"p"} */
+/* ================= Networking =================
+   1) Direct links (WebRTC via PeerJS). Phones on Wi-Fi that blocks direct links need a TURN relay:
+      - OpenRelay "static auth" (free, no account): credentials are computed below.
+      - Optional, more reliable: make a free account at metered.ca and fill in METERED (app name + API key).
+      - Any other TURN server can go in EXTRA_TURN, e.g. {urls:"turns:turn.example.com:443?transport=tcp",username:"u",credential:"p"}
+   2) Backup link: if direct links still fail, the phone talks to the host through a public MQTT server over a secure
+      websocket (ordinary HTTPS-like traffic). The host listens on all of them.
+   window.QZ_NET can override servers (used by the load test). */
+const METERED={app:"",key:""};
 const EXTRA_TURN=[];
-const ICE=[
-  {urls:["stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478"]},
-  {urls:["turn:eu-0.turn.peerjs.com:3478","turn:us-0.turn.peerjs.com:3478"],username:"peerjs",credential:"peerjsp"},
-  {urls:["turn:openrelay.metered.ca:80","turn:openrelay.metered.ca:443?transport=tcp"],username:"openrelayproject",credential:"openrelayproject"},
-  ...EXTRA_TURN];
-/* window.QZ_NET can point the game at your own PeerJS server, e.g. {host:"peer.example.com",port:443,path:"/",secure:true} (also used by the load test) */
 const NET=window.QZ_NET||{};
-const pcfg=relay=>({debug:0,...NET,config:{iceServers:NET.ice||ICE,iceCandidatePoolSize:0,iceTransportPolicy:relay?"relay":"all"}}),PCFG=pcfg(0);
+const ICE=NET.ice?[...NET.ice]:[
+  {urls:["stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478"]},
+  {urls:"turn:eu-0.turn.peerjs.com:3478",username:"peerjs",credential:"peerjsp"}];
+ICE.push(...EXTRA_TURN);
+const ORH="staticauth.openrelay.metered.ca",
+ORU=NET.orUrls||[`turn:${ORH}:80`,`turn:${ORH}:80?transport=tcp`,`turn:${ORH}:443?transport=tcp`,`turns:${ORH}:443?transport=tcp`];
+let TURNOK=0;
+const TURNP=(async()=>{
+  /* TURN REST API ("use-auth-secret"): user = "<expiry>:<name>", password = base64(HMAC-SHA1(secret, user)) */
+  try{
+    const te=new TextEncoder(),u=(Math.floor(Date.now()/1000)+48*3600)+":quiznunta",
+    k=await crypto.subtle.importKey("raw",te.encode(NET.orSecret||"openrelayprojectsecret"),{name:"HMAC",hash:"SHA-1"},false,["sign"]),
+    sg=new Uint8Array(await crypto.subtle.sign("HMAC",k,te.encode(u)));
+    ICE.push({urls:ORU,username:u,credential:btoa(String.fromCharCode(...sg))});
+  }catch(e){}
+  if(METERED.app&&METERED.key){
+    try{
+      const ac=new AbortController(),t=setTimeout(()=>ac.abort(),4000),
+      r=await fetch(`https://${METERED.app}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(METERED.key)}`,{signal:ac.signal});
+      clearTimeout(t);const l=await r.json();if(Array.isArray(l))ICE.unshift(...l.filter(x=>x&&x.urls));
+    }catch(e){}
+  }
+})().finally(()=>{TURNOK=1});
+const pcfg=relay=>({debug:0,...NET,config:{iceServers:ICE,iceCandidatePoolSize:0,iceTransportPolicy:relay?"relay":"all"}});
+
+/* ---------- backup link: tiny MQTT 3.1.1 client over websocket ---------- */
+const BROKERS=NET.mqtt||["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt","wss://mqtt.eclipseprojects.io:443/mqtt","wss://test.mosquitto.org:8081/mqtt"],
+TOP="quiznunta/v2/",TE=new TextEncoder(),TD=new TextDecoder();
+function mqStr(s){const b=TE.encode(s);return[b.length>>8,b.length&255,...b]}
+function mqPkt(h,body){const l=[];let n=body.length;do{let d=n%128;n=Math.floor(n/128);if(n)d|=128;l.push(d)}while(n);const o=new Uint8Array(1+l.length+body.length);o[0]=h;o.set(l,1);o.set(body,1+l.length);return o}
+/* one broker connection. on.ok() when connected, on.msg(topic,text), on.down() when it drops */
+function Mq(url,on){
+  const q={url,up:0,dead:0,subs:{},pid:1};
+  let ws,buf=new Uint8Array(0),pi;
+  q.pub=(t,s)=>{if(q.up)try{const p=TE.encode(s);ws.send(mqPkt(0x30,[...mqStr(t),...p]))}catch(e){}};
+  q.sub=(t,cb)=>{const id=q.pid++;q.subs[id]=cb;try{ws.send(mqPkt(0x82,[id>>8,id&255,...mqStr(t),0]))}catch(e){}};
+  q.stop=()=>{q.dead=1;q.up=0;clearInterval(pi);try{ws.send(new Uint8Array([0xE0,0]));ws.close()}catch(e){}};
+  try{ws=new WebSocket(url,"mqtt")}catch(e){setTimeout(()=>on.down&&on.down(q),0);return q}
+  ws.binaryType="arraybuffer";
+  ws.onopen=()=>{const id="qz"+Math.random().toString(36).slice(2,12);
+    ws.send(mqPkt(0x10,[...mqStr("MQTT"),4,2,0,45,...mqStr(id)]));
+    pi=setInterval(()=>{try{ws.send(new Uint8Array([0xC0,0]))}catch(e){}},20000)};
+  ws.onmessage=e=>{
+    const d=new Uint8Array(e.data),nb=new Uint8Array(buf.length+d.length);nb.set(buf);nb.set(d,buf.length);buf=nb;
+    for(;;){
+      let m=1,l=0,i=1,b;
+      do{if(i>=buf.length)return;b=buf[i++];l+=(b&127)*m;m*=128}while(b&128);
+      if(buf.length<i+l)return;
+      const h=buf[0],p=buf.subarray(i,i+l);buf=buf.slice(i+l);
+      const ty=h>>4;
+      if(ty==2){if(p[1]==0){q.up=1;on.ok&&on.ok(q)}else{try{ws.close()}catch(x){}}}
+      else if(ty==9){const id=p[0]<<8|p[1],cb=q.subs[id];delete q.subs[id];cb&&cb(p[2]<128)}
+      else if(ty==3){const tl=p[0]<<8|p[1],t=TD.decode(p.subarray(2,2+tl)),o=2+tl+((h>>1&3)?2:0);on.msg&&on.msg(t,TD.decode(p.subarray(o)))}
+    }
+  };
+  ws.onclose=ws.onerror=()=>{if(q.gone)return;q.gone=1;q.up=0;clearInterval(pi);if(!q.dead)on.down&&on.down(q)};
+  return q;
+}
+/* a connection object that looks like a PeerJS DataConnection to the rest of the game */
+function vconn(id,sendFn,closeFn){
+  const h={},c={peer:id,open:false,relay:1,
+    on(e,f){(h[e]=h[e]||[]).push(f);return c},emit(e,x){(h[e]||[]).slice().forEach(f=>{try{f(x)}catch(er){console.error(er)}})},
+    send(m){if(c.open)sendFn(JSON.stringify(m))},
+    close(){if(!c.open)return;c.open=false;try{closeFn&&closeFn()}catch(e){}c.emit("close")}};
+  return c;
+}
+/* host: listen for backup players on every broker (and keep reconnecting to them) */
+function relayHost(code){
+  relayStop();H.mq=[];H.rcode=code;H.rc={};const T=TOP+code;
+  BROKERS.forEach(u=>{
+    const go=()=>{if(!H||!H.mq||H.code!=code)return;
+      const q=Mq(u,{ok:q=>q.sub(T+"/h"),down:q=>{const i=H.mq&&H.mq.indexOf(q);if(i>=0){H.mq.splice(i,1);setTimeout(go,4000)}},
+        msg:(t,s)=>{let o;try{o=JSON.parse(s)}catch(e){return}if(!o||typeof o.f!="string"||!/^[a-z0-9]{4,40}$/.test(o.f)||!o.m||typeof o.m!="object")return;
+          let c=H.rc[o.f];
+          if(!c||!c.open){if(o.m.t=="_bye")return;
+            c=H.rc[o.f]=vconn("r:"+o.f,x=>c.q.pub(T+"/p/"+o.f,x),()=>{try{c.q.pub(T+"/p/"+o.f,'{"t":"_bye"}')}catch(e){}delete H.rc[o.f]});
+            c.open=true;onConn(c)}
+          c.q=q;c.last=Date.now();
+          o.m.t=="_bye"?c.close():c.emit("data",o.m)}});
+      H.mq.push(q)};
+    go();
+  });
+}
+/* tell backup players right away when the host page goes away, so they start reconnecting at once */
+addEventListener("pagehide",()=>{if(H&&H.mq)relayStop()});
+function relayStop(){if(H&&H.mq){const m=H.mq;Object.values(H.rc||{}).forEach(c=>c.close());H.mq=0;m.forEach(q=>q.stop())}}
+/* phone: connect to whichever broker answers first, then talk to the host through it */
+function relayConn(code){
+  const f=TOK.slice(0,8)+Math.random().toString(36).slice(2,10),T=TOP+code;let won=0;const all=[];
+  const c=vconn("relay",x=>won&&won.pub(T+"/h",'{"f":"'+f+'","m":'+x+"}"),()=>{try{won&&won.pub(T+"/h",JSON.stringify({f,m:{t:"_bye"}}))}catch(e){}setTimeout(()=>all.forEach(q=>q.stop()),200)});
+  BROKERS.forEach(u=>all.push(Mq(u,{
+    ok:q=>{if(won||c.dead)return q.stop();q.sub(T+"/p/"+f,ok=>{if(won||c.dead||!ok)return q.stop();won=q;all.forEach(x=>x!=q&&x.stop());c.open=true;c.emit("open")})},
+    msg:(t,s)=>{if(won){let m;try{m=JSON.parse(s)}catch(e){return}if(m&&m.t=="_bye")return c.close();c.emit("data",m)}},
+    down:q=>{if(q==won){won=0;c.close()}else if(!won&&all.every(x=>x.gone||x.dead))c.emit("error",{type:"backup"})}})));
+  const cl=c.close;c.close=()=>{c.dead=1;if(c.open)cl();else all.forEach(q=>q.stop())};
+  return c;
+}
 let WL=0;
 async function wake(){try{if(navigator.wakeLock&&!WL){WL=await navigator.wakeLock.request("screen");WL.addEventListener("release",()=>{WL=0})}}catch(e){}}
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState=="visible"&&peer)wake()});
